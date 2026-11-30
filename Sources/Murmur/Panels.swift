@@ -44,6 +44,14 @@ final class Panels {
         let a = FloatingPanel(size: Self.askSize, view: AskView(model: model))
         a.allowsKey = true
         askPanel = a
+        // Belt and braces for "only shows on some desktops": on every Space or full-screen switch, bring whatever
+        // is showing to the front of the new Space.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for panel in [self.pill, self.askPanel].compactMap({ $0 }) where panel.isVisible { panel.orderFrontRegardless() }
+            }
+        }
     }
 
     /// The screen the user is working on (the one with the mouse).
@@ -55,9 +63,6 @@ final class Panels {
     func update() {
         guard let model, let pill, let askPanel else { return }
         let vf = screen.visibleFrame
-        if ProcessInfo.processInfo.environment["MURMUR_DEBUG"] != nil {
-        }
-
         let showPill = model.phase != .idle && !(model.askVisible && model.phase == .thinking)
         if showPill {
             if !pill.isVisible {

@@ -12,6 +12,7 @@
 | **Ask AI** | `⌥/` or `⌃⌥/` (or pad key 2 = F19) | Speak a question; a floating panel streams the answer with cards (weather, money, photos, media, server). Press again for a follow-up. Copy or Insert |
 | **Claude Code** | `⌃⌥Return` (or pad keys 1+2 together) | Opens a [cmux](https://cmux.dev) (optional) workspace running `claude "<what you said>"`. If you're looking at a Claude session in cmux, it sends the instruction there instead |
 
+- **Texting style:** press `⌥S` while a dictation is recording and it pastes the way you'd text: lowercase, no periods, `u`/`ur`/`rn`/`tomo`/`idk`/`lmk`, your slang kept. `⌥S` is only taken while recording, so it still types `ß` otherwise.
 - **Tap** to start, and it **stops automatically when you stop talking** (Silero VAD, adjustable pause). Or **hold** for push-to-talk. `Esc` cancels.
 - Your clipboard is restored after pasting, and dictations are marked transient so clipboard managers skip them.
 - Menu bar dropdown, searchable history, and per-app context for cleanup.

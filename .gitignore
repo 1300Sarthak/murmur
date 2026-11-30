@@ -4,3 +4,4 @@ CC-Session-Logs/
 .DS_Store
 *.wav
 *.bin
+.playwright-cli/

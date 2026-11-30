@@ -39,7 +39,7 @@
 		</dict>
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Murmur opens Claude Code in iTerm or Terminal and sends your spoken instructions to it.</string>
+	<string>Murmur opens Claude Code in iTerm or Terminal and sends your spoken instructions to it, and reads the front browser tab to find the AI Lab agent you are looking at.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>

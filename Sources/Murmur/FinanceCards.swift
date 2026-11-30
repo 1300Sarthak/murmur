@@ -14,6 +14,7 @@ struct FinanceCard: View {
         case .accounts(let a): AccountsCard(a: a)
         case .spending(let s): SpendingCard(s: s)
         case .txns(let t): TxnsCard(t: t)
+        case .budget(let b): BudgetCard(b: b)
         case .note(let t): FinanceShell { Text(t).font(.system(size: 13.5)).foregroundStyle(.white.opacity(0.8)) }
         case .offline:
             FinanceShell {
@@ -95,30 +96,44 @@ struct PortfolioCard: View {
     var body: some View {
         FinanceShell {
             HStack(alignment: .firstTextBaseline) {
-                label("Portfolio")
+                label(p.title)
                 Spacer()
                 Text(asOf(p.asOf)).font(.system(size: 11)).foregroundStyle(.white.opacity(0.4))
             }
-            Text(Finance.usd(p.total)).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.bone)
-            GeometryReader { g in
-                HStack(spacing: 2) {
-                    Capsule().fill(Palette.askSolid).frame(width: max(4, g.size.width * CGFloat(p.invested) / CGFloat(max(1, p.total))))
-                    Capsule().fill(Palette.bone.opacity(0.35))
+            if p.showGainFirst, let g = p.gain {
+                // "How much am I down on crypto": the gain is the answer, the value is context.
+                Gain(cents: g, pct: p.pct, size: 28)
+                label("Worth \(Finance.usd(p.total))")
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(Finance.usd(p.total)).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.bone)
+                    if let g = p.gain { Gain(cents: g, pct: p.pct, size: 13) }
                 }
             }
-            .frame(height: 6)
-            HStack {
-                legend(Palette.askSolid, "Invested \(Finance.usd(p.invested))")
-                Spacer()
-                legend(Palette.bone.opacity(0.35), "Cash \(Finance.usd(p.cash))")
-            }
-            Divider().overlay(Color.white.opacity(0.1))
-            ForEach(Array(p.top.enumerated()), id: \.offset) { _, t in
+            if p.gain != nil, p.uncosted > 0 { label("\(Finance.usd(p.uncosted)) has no cost basis and isn't in the gain") }
+            if p.cash > 0 {
+                GeometryReader { g in
+                    HStack(spacing: 2) {
+                        Capsule().fill(Palette.askSolid).frame(width: max(4, g.size.width * CGFloat(p.invested) / CGFloat(max(1, p.total))))
+                        Capsule().fill(Palette.bone.opacity(0.35))
+                    }
+                }
+                .frame(height: 6)
                 HStack {
-                    Text(t.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+                    legend(Palette.askSolid, "Invested \(Finance.usd(p.invested))")
                     Spacer()
-                    if let g = t.gain { Gain(cents: g, pct: t.pct, size: 11.5) }
-                    value(Finance.usd(t.value)).frame(minWidth: 90, alignment: .trailing)
+                    legend(Palette.bone.opacity(0.35), "Cash \(Finance.usd(p.cash))")
+                }
+            }
+            if !p.top.isEmpty {
+                Divider().overlay(Color.white.opacity(0.1))
+                ForEach(Array(p.top.enumerated()), id: \.offset) { _, t in
+                    HStack {
+                        Text(t.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+                        Spacer()
+                        if let g = t.gain { Gain(cents: g, pct: t.pct, size: 11.5) }
+                        value(Finance.usd(t.value)).frame(minWidth: 90, alignment: .trailing)
+                    }
                 }
             }
         }
@@ -133,29 +148,37 @@ struct AccountsCard: View {
     let a: Finance.Accounts
 
     var body: some View {
-        let ordered = a.list.filter { a.focus.contains($0.name) } + a.list.filter { !a.focus.contains($0.name) }
-        let shown = Array(ordered.prefix(8))
+        // Scoped ("how much debt", "my robinhood"): only the asked-for accounts. Unscoped: net worth and every account.
+        let scoped = a.title != nil
+        let pool = scoped ? a.list.filter { a.focus.contains($0.name) }.sorted { abs($0.balance) > abs($1.balance) } : a.list
+        let shown = Array(pool.prefix(8))
         FinanceShell {
-            label("Net worth")
-            Text(Finance.usd(a.net)).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.bone)
-            HStack(spacing: 18) {
-                Text("Assets \(Finance.usd(a.assets))").foregroundStyle(up.opacity(0.9))
-                Text("Liabilities \(Finance.usd(a.liabilities))").foregroundStyle(down.opacity(0.9))
+            if let t = a.title {
+                label(a.owed ? "\(t) · owed" : t)
+                Text(Finance.usd(a.total)).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(a.owed ? down : Palette.bone)
+                if let g = a.gain { Gain(cents: g, pct: a.pct, size: 13) }
+            } else {
+                label("Net worth")
+                Text(Finance.usd(a.net)).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.bone)
+                HStack(spacing: 18) {
+                    Text("Assets \(Finance.usd(a.assets))").foregroundStyle(up.opacity(0.9))
+                    Text("Liabilities \(Finance.usd(a.liabilities))").foregroundStyle(down.opacity(0.9))
+                }
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
             }
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
             Divider().overlay(Color.white.opacity(0.1))
             ForEach(Array(shown.enumerated()), id: \.offset) { _, acc in
-                let hit = a.focus.contains(acc.name)
                 HStack {
-                    Text(acc.name).font(.system(size: 12.5, weight: hit ? .semibold : .regular)).foregroundStyle(.white.opacity(hit ? 0.95 : 0.6)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(acc.name).font(.system(size: 12.5)).foregroundStyle(.white.opacity(scoped ? 0.85 : 0.6)).lineLimit(1)
+                        if scoped, !acc.institution.isEmpty { Text(acc.institution).font(.system(size: 11)).foregroundStyle(.white.opacity(0.4)).lineLimit(1) }
+                    }
                     Spacer()
-                    Text(Finance.usd(acc.isAsset ? acc.balance : -abs(acc.balance))).font(.system(size: 12.5, weight: hit ? .semibold : .medium).monospacedDigit())
-                        .foregroundStyle(acc.isAsset ? .white.opacity(hit ? 1 : 0.8) : down)
+                    Text(Finance.usd(acc.isAsset ? acc.balance : -abs(acc.balance))).font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(acc.isAsset ? .white.opacity(0.85) : down)
                 }
-                .padding(.horizontal, hit ? 8 : 0).padding(.vertical, hit ? 4 : 0)
-                .background(hit ? Palette.askSolid.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            if a.list.count > shown.count { label("+\(a.list.count - shown.count) more") }
+            if pool.count > shown.count { label("+\(pool.count - shown.count) more") }
         }
     }
 }
@@ -164,17 +187,19 @@ struct SpendingCard: View {
     let s: Finance.Spending
 
     var body: some View {
-        let q = s.match
-        let rows = Array(s.rows.prefix(6)) + s.rows.dropFirst(6).filter { r in q.map { r.name.lowercased().contains($0) || ($0.contains(r.name.lowercased()) && r.name.count >= 4) } ?? false }
+        // A named category or merchant: its total and only its rows, with the month's total as context.
+        let rows = s.hits.map { Array($0.prefix(8)) } ?? Array(s.rows.prefix(6))
         let top = max(1, rows.first?.cents ?? 1)
+        let matched = s.hits.map { h in h.reduce(0) { $0 + $1.cents } }
         FinanceShell {
             HStack(alignment: .firstTextBaseline) {
-                label("Spent in " + s.monthLabel)
+                label(s.match.map { "Spent on \($0) · \(s.monthLabel)" } ?? (s.savedFirst ? "Saved in \(s.monthLabel)" : "Spent in " + s.monthLabel))
                 Spacer()
-                if let b = s.burnPct { label(String(format: "%.0f%% burn", b)) }
+                if s.match == nil, let b = s.burnPct { label(String(format: "%.0f%% burn", b)) }
             }
-            Text(Finance.usd(s.spent)).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.bone)
-            if let inc = s.income, inc > 0 {
+            Text(Finance.usd(matched ?? (s.savedFirst ? s.saved ?? 0 : s.spent))).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.bone)
+            if s.match != nil { label("of \(Finance.usd(s.spent)) total spending") }
+            if s.match == nil, let inc = s.income, inc > 0 {
                 VStack(alignment: .leading, spacing: 5) {
                     bar("Income", inc, max(inc, s.spent), up)
                     bar("Spending", s.spent, max(inc, s.spent), down)
@@ -184,21 +209,20 @@ struct SpendingCard: View {
                 Divider().overlay(Color.white.opacity(0.1))
                 label("Gross by \(s.by)")
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                    let hit = q.map { r.name.lowercased().contains($0) || $0.contains(r.name.lowercased()) } ?? false
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(r.name).font(.system(size: 12.5, weight: hit ? .semibold : .regular)).foregroundStyle(.white.opacity(hit ? 0.95 : 0.7)).lineLimit(1)
+                            Text(r.name).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
                             Spacer()
                             value(Finance.usd(r.cents))
                         }
                         GeometryReader { g in
-                            Capsule().fill(hit ? Palette.askSolid : Palette.askSolid.opacity(0.45)).frame(width: max(3, g.size.width * CGFloat(r.cents) / CGFloat(top)))
+                            Capsule().fill(Palette.askSolid.opacity(s.hits == nil ? 0.6 : 0.9)).frame(width: max(3, g.size.width * CGFloat(r.cents) / CGFloat(top)))
                         }
                         .frame(height: 4)
                     }
                 }
             }
-            if let sv = s.saved, sv != 0 { label(s.current ? "Saved \(Finance.usd(sv)) so far" : "Saved \(Finance.usd(sv))") }
+            if s.match == nil, !s.savedFirst, let sv = s.saved, sv != 0 { label(s.current ? "Saved \(Finance.usd(sv)) so far" : "Saved \(Finance.usd(sv))") }
         }
     }
 
@@ -207,6 +231,39 @@ struct SpendingCard: View {
             Text(name).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55)).frame(width: 64, alignment: .leading)
             GeometryReader { g in Capsule().fill(c.opacity(0.8)).frame(width: max(3, g.size.width * CGFloat(v) / CGFloat(max(1, full)))) }.frame(height: 6)
             value(Finance.usd(v)).frame(minWidth: 84, alignment: .trailing)
+        }
+    }
+}
+
+struct BudgetCard: View {
+    let b: Finance.Budget
+
+    var body: some View {
+        FinanceShell {
+            HStack(alignment: .firstTextBaseline) {
+                label("\(b.title) · \(b.monthLabel)")
+                Spacer()
+                if let d = b.day, let n = b.days { label("day \(d) of \(n)") }
+            }
+            Text(Finance.usd(abs(b.remaining))).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(b.remaining >= 0 ? Palette.bone : down)
+            label(b.remaining >= 0 ? "left of \(Finance.usd(b.limit)), \(Finance.usd(b.spent)) spent" : "over \(Finance.usd(b.limit)), \(Finance.usd(b.spent)) spent")
+            if b.lines.count > 1 || b.title == "Budget" {
+                Divider().overlay(Color.white.opacity(0.1))
+                ForEach(Array(b.lines.prefix(8).enumerated()), id: \.offset) { _, l in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(l.name).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                            Spacer()
+                            Text("\(Finance.usd(l.spent)) / \(Finance.usd(l.limit))").font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(l.spent > l.limit ? down : .white.opacity(0.85))
+                        }
+                        GeometryReader { g in
+                            Capsule().fill(l.spent > l.limit ? down : Palette.askSolid).frame(width: max(3, g.size.width * min(1, CGFloat(l.spent) / CGFloat(max(1, l.limit)))))
+                        }
+                        .frame(height: 4)
+                    }
+                }
+            }
         }
     }
 }

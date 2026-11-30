@@ -12,7 +12,7 @@ import SwiftUI
     var body: some Scene {
         MenuBarExtra {
             MenuView(model: model)
-                .onAppear { Task { if !model.llmReady { await model.refreshLLM() } } }
+                .onAppear { Task { if !model.llmReady { await model.refreshLLM() } }; Task { await model.refreshShed() } }
         } label: {
             Image(systemName: model.isRecording ? "waveform.circle.fill" : "waveform")
                 .task { if !started { started = true; model.start() } }

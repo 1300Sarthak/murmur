@@ -76,6 +76,9 @@ struct Glass<S: InsettableShape>: ViewModifier {
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.55))
                 }
+                if model.casual {
+                    Image(systemName: "message.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ask)
+                }
                 if model.mode == .agent {
                     Image(systemName: "terminal.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.agent)
                 }
@@ -352,6 +355,7 @@ struct ChipStyle: ButtonStyle {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
     @AppStorage("cleanup") private var cleanup = true
+    @AppStorage("agentTerminal") private var agentTerminal = "terminal"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -369,7 +373,8 @@ struct ChipStyle: ButtonStyle {
                            active: model.isRecording && model.mode == .ask) { model.toggle(.ask) }
             }
 
-            ActionTile(title: "Claude Code", keys: "Pad 1+2 · ⌃⌥↩", icon: "terminal.fill", gradient: Palette.agent,
+            ActionTile(title: agentTerminal == "shed" ? "AI Lab agent" : "Claude Code", keys: "Pad 1+2 · ⌃⌥↩",
+                       icon: agentTerminal == "shed" ? "server.rack" : "terminal.fill", gradient: Palette.agent,
                        active: model.isRecording && model.mode == .agent, wide: true) { model.toggle(.agent) }
 
             Toggle(isOn: $cleanup) {
@@ -386,6 +391,18 @@ struct ChipStyle: ButtonStyle {
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .buttonStyle(.plain).foregroundStyle(.orange)
+            }
+
+            if agentTerminal == "shed", !model.shedAgents.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("AI LAB").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open") { if let b = Shed.base { NSWorkspace.shared.open(b) } }
+                            .buttonStyle(.plain).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                    ForEach(model.shedAgents.prefix(5)) { a in ShedRow(agent: a) }
+                }
             }
 
             if !model.history.isEmpty {
@@ -456,6 +473,31 @@ struct ActionTile: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+    }
+}
+
+/// One AI Lab agent: status dot, title, project. Click opens its page.
+struct ShedRow: View {
+    let agent: Shed.Agent
+    @State private var hover = false
+    var body: some View {
+        Button { if let u = Shed.pageURL(agent: agent.id) { NSWorkspace.shared.open(u) } } label: {
+            HStack(spacing: 8) {
+                Circle().fill(agent.needsYou ? Color(hex: 0xFFB454) : agent.working ? Color(hex: 0x6CA8FF) : Palette.agentSolid)
+                    .frame(width: 7, height: 7)
+                    .opacity(agent.working && !agent.needsYou ? (hover ? 1 : 0.85) : 1)
+                Text(agent.label).lineLimit(1).font(.system(size: 12))
+                Spacer(minLength: 4)
+                Text(agent.needsYou ? "needs you" : agent.working ? "working" : (agent.project ?? ""))
+                    .lineLimit(1).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(Color.primary.opacity(hover ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Open in AI Lab")
     }
 }
 
@@ -577,7 +619,13 @@ struct RecentRow: View {
     @State private var keys: [String: String] = [:]
     @AppStorage("financeCloud") private var financeCloud = false
     @State private var financeTest = ""
+    @State private var financeKeyCopied = false
     @AppStorage("agentTerminal") private var agentTerminal = "terminal"
+    @AppStorage("shedURL") private var shedURL = ""
+    @AppStorage("shedProject") private var shedProject = ""
+    @AppStorage("shedAgentKind") private var shedAgentKind = "claude"
+    @AppStorage("shedOpen") private var shedOpen = true
+    @State private var shedTest = ""
     @AppStorage("autoStopSeconds") private var autoStopSeconds = 1.2
     @State private var login = LoginItem.enabled
     @State private var tick = 0 // re-read permission state when the window regains focus
@@ -636,6 +684,18 @@ struct RecentRow: View {
             Section("Finance (homelab)") {
                 Toggle("Finance (homelab)", isOn: $financeOn)
                 TextField("Dashboard URL", text: $financeURL)
+                LabeledContent("Device key") {
+                    Button(financeKeyCopied ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(Finance.deviceToken, forType: .string)
+                        // Clipboard managers skip concealed/transient items (nspasteboard.org).
+                        NSPasteboard.general.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+                        NSPasteboard.general.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+                        financeKeyCopied = true
+                    }.controlSize(.small)
+                }
+                Text("No password needed: Murmur reads the dashboard with this key. Set it once as FIN_DEVICE_TOKEN on the dashboard server. It only allows reading.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Allow cloud models for finance and homelab questions", isOn: $financeCloud)
                 LabeledContent("Connection") {
                     HStack {
@@ -679,15 +739,38 @@ struct RecentRow: View {
             }
             Section("Claude Code (pad 1+2)") {
                 Picker("Open in", selection: $agentTerminal) {
+                    Text("AI Lab (homelab)").tag("shed")
                     Text("iTerm2").tag("iterm")
                     Text("Terminal").tag("terminal")
                     Text("cmux").tag("cmux")
                 }
+                if agentTerminal == "shed" {
+                    TextField("AI Lab URL", text: $shedURL, prompt: Text("https://my-box.tailnet.ts.net:8448"))
+                    Picker("Agent", selection: $shedAgentKind) {
+                        Text("Claude Code").tag("claude")
+                        Text("Codex").tag("codex")
+                    }
+                    TextField("Fallback project", text: $shedProject, prompt: Text("used when it can't tell from what you said"))
+                    Toggle("Open the agent's page after starting", isOn: $shedOpen)
+                    HStack {
+                        Button("Test connection") {
+                            shedTest = "Checking…"
+                            Task {
+                                do { let n = try await Shed.agents().count; shedTest = "Connected. \(n) agent\(n == 1 ? "" : "s") running" }
+                                catch { shedTest = error.localizedDescription }
+                            }
+                        }
+                        Text(shedTest).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Starts a new agent on your AI Lab server in the project it matches from what you said. If the front browser tab is an agent's page, the instruction goes to that agent instead.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
                 TextField("cca account (optional)", text: $agentAccount, prompt: Text("blank = plain claude"))
                 TextField("Start in folder", text: $agentCwd, prompt: Text("~/projects"))
                 TextField("Extra claude flags", text: $agentFlags, prompt: Text("--permission-mode auto"))
                 Text("Opens a new window running \(agentAccount.isEmpty ? "claude" : "cca " + agentAccount) with what you said. If you're looking at a Claude session in iTerm2, Terminal or cmux, it sends the instruction there instead.")
                     .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("Shortcuts") {
                 LabeledContent("Dictate", value: "Macro pad 1 (F18) · ⌥Space · ⌃⌥Space")

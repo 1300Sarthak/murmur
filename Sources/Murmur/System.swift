@@ -182,6 +182,10 @@ enum Prefs {
             "agentCwd": "~/projects",
             "agentFlags": "",
             "autoStopSeconds": 1.2,
+            "shedURL": "",
+            "shedProject": "",
+            "shedAgentKind": "claude",
+            "shedOpen": true,
         ])
     }
     static var cleanup: Bool { d.bool(forKey: "cleanup") }
@@ -218,6 +222,12 @@ enum Prefs {
         ((try? FileManager.default.contentsOfDirectory(atPath: modelsDir.path)) ?? [])
             .filter { $0.hasPrefix("ggml-parakeet") && $0.hasSuffix(".bin") }.sorted()
     }
+    /// AI Lab (herdr-mobile) server on your tailnet; empty = off. No default: set your own in Settings.
+    static var shedURL: String { (d.string(forKey: "shedURL") ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Project used when the server can't tell which one you meant; empty = ask you to say it.
+    static var shedProject: String { (d.string(forKey: "shedProject") ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    static var shedAgentKind: String { d.string(forKey: "shedAgentKind") ?? "claude" }
+    static var shedOpen: Bool { d.bool(forKey: "shedOpen") }
     static var vocabulary: String { d.string(forKey: "vocabulary") ?? "" }
 
     static var supportDir: URL {

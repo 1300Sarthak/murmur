@@ -25,6 +25,8 @@ final class AppModel {
     /// 0...1 while you're pausing after speech; reaching 1 auto-stops the recording.
     var silenceProgress: Double = 0
     var speechReady = false
+    /// ⌥S during a dictation: paste it the way you'd text (lowercase, u/ur/rn, barely any punctuation).
+    var casual = false
     var llmReady = false
     var history: [HistoryItem] = HistoryStore.load()
 
@@ -49,6 +51,7 @@ final class AppModel {
     private var session = 0
     private var askGeneration = 0
     private var escapeRegistered = false
+    private var casualRegistered = false
     private static let maxRecordingSeconds: Double = 300
     @ObservationIgnored private var vad: VoiceDetector?
     @ObservationIgnored private var vadFrames = 0
@@ -59,7 +62,7 @@ final class AppModel {
     let panels = Panels()
 
     // Hotkey IDs
-    private enum HK: UInt32 { case padDictate = 1, padAsk, kbDictate, kbAsk, escape, kbAgent, optDictate, optAsk }
+    private enum HK: UInt32 { case padDictate = 1, padAsk, kbDictate, kbAsk, escape, kbAgent, optDictate, optAsk, casual }
 
     func start() {
         Prefs.register()
@@ -80,6 +83,34 @@ final class AppModel {
         if let i = CommandLine.arguments.firstIndex(of: "--mediatest"), i + 1 < CommandLine.arguments.count { return MediaTest.run(fixtures: CommandLine.arguments[i + 1], pngDir: CommandLine.arguments[safe: i + 2]) }
         if let i = CommandLine.arguments.firstIndex(of: "--phototest"), i + 1 < CommandLine.arguments.count {
             return PhotosTest.run(fixtures: CommandLine.arguments[i + 1])
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--shedtest") {
+            // Lists AI Lab agents and the project a prompt maps to; with --start, starts that agent for real.
+            let prompt = CommandLine.arguments[safe: i + 1] ?? "fix the murmur hotkeys"
+            Task {
+                do {
+                    let agents = try await Shed.agents()
+                    print("SHEDTEST agents=\(agents.count) " + agents.map { "\($0.id):\($0.status ?? "?")" }.joined(separator: " "))
+                    print("SHEDTEST project=\(try await Shed.suggestProject(for: prompt) ?? "nil")")
+                    if CommandLine.arguments.contains("--start") {
+                        let s = try await Shed.start(prompt: prompt)
+                        print("SHEDTEST started id=\(s.id) project=\(s.project) page=\(Shed.pageURL(agent: s.id)?.absoluteString ?? "nil")")
+                    }
+                    exit(0)
+                } catch { print("SHEDTEST failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--actiontest") { exit(Actions.selfTest() == 0 ? 0 : 1) }
+        if let i = CommandLine.arguments.firstIndex(of: "--casualtest") {
+            // Fixed style cases, then each given transcript through local cleanup + texting style, as ⌥S dictation does.
+            let failed = Casual.selfTest()
+            let raws = Array(CommandLine.arguments[(i + 1)...])
+            Task {
+                for raw in raws { print("IN:  \(raw)\nOUT: \(Casual.texting(await polish(raw, casual: true)))") }
+                exit(failed == 0 ? 0 : 1)
+            }
+            return
         }
         if let i = CommandLine.arguments.firstIndex(of: "--cardtest") { return CardTest.run(pngDir: CommandLine.arguments[safe: i + 1]) }
         if let i = CommandLine.arguments.firstIndex(of: "--hosttest"), i + 1 < CommandLine.arguments.count { return HostTest.run(fixtures: CommandLine.arguments[i + 1], pngDir: CommandLine.arguments[safe: i + 2]) }
@@ -204,6 +235,7 @@ final class AppModel {
                Date().timeIntervalSince(recordStart) < 0.4 {
                 // Pad buttons 1 + 2 pressed together: this recording becomes a Claude Code instruction.
                 mode = .agent
+                casual = false
                 pressedAt = [:]
                 Sound.play("Purr")
                 refresh()
@@ -243,6 +275,7 @@ final class AppModel {
         // Started from Murmur's own menu or windows: there is no app to paste into, so copy instead.
         targetApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
         mode = m
+        casual = false
         do {
             try recorder.start()
         } catch {
@@ -340,9 +373,10 @@ final class AppModel {
         if Prefs.cleanup, raw.split(separator: " ").count >= 4 {
             phase = .polishing
             refresh()
-            text = await polish(raw)
+            text = await polish(raw, casual: casual)
             guard session == mySession, !Task.isCancelled else { return }
         }
+        if casual { text = Casual.texting(text) }
         let target = targetApp
         let item = HistoryItem(kind: .dictation, raw: raw, text: text, app: target?.localizedName, seconds: seconds)
         guard let target, !target.isTerminated else {
@@ -368,6 +402,7 @@ final class AppModel {
             guard session == mySession, !Task.isCancelled else { return }
         }
         let terminal = Prefs.agentTerminal
+        if terminal == "shed" { return await runShed(text: text, raw: raw, seconds: seconds, session: mySession) }
         if terminal == "cmux", !Cmux.installed {
             Paster.copy(text)
             return flash(.error("cmux not found. Instruction copied"))
@@ -389,7 +424,46 @@ final class AppModel {
         }
     }
 
-    private func polish(_ raw: String) async -> String {
+    /// AI Lab: looking at an agent's page in the browser sends it the instruction; otherwise a new agent starts in
+    /// the project the server matches from what you said.
+    private func runShed(text: String, raw: String, seconds: Double, session mySession: Int) async {
+        record(HistoryItem(kind: .agent, raw: raw, text: text, app: "AI Lab", seconds: seconds))
+        phase = .polishing // Esc cancels; shows the agent quips
+        refresh()
+        do {
+            let focused = await Shed.focusedAgent(bundleID: targetApp?.bundleIdentifier)
+            guard session == mySession else { return } // Esc while finding the agent: send nothing
+            if let id = focused {
+                try await Shed.send(text, to: id)
+                guard session == mySession else { return }
+                flash(.done("Sent to agent"))
+            } else {
+                let started = try await Shed.start(prompt: text)
+                guard session == mySession else { return }
+                if Prefs.shedOpen, let url = Shed.pageURL(agent: started.id) { NSWorkspace.shared.open(url) }
+                flash(.done(started.warning ?? "Agent started in \(started.project)"))
+            }
+            shedAgents = (try? await Shed.agents()) ?? shedAgents
+        } catch {
+            guard session == mySession else { return }
+            Paster.copy(text)
+            flash(.error("\(error.localizedDescription). Copied"))
+        }
+    }
+
+    /// Agents on AI Lab, refreshed when the menu opens and after each agent instruction.
+    var shedAgents: [Shed.Agent] = []
+    func refreshShed() async { if Shed.base != nil { shedAgents = (try? await Shed.agents()) ?? [] } }
+
+    /// Toggles texting style for the dictation being recorded (bound to ⌥S only while one is).
+    private func toggleCasual() {
+        guard isRecording, mode == .dictate else { return }
+        casual.toggle()
+        Sound.play(casual ? "Morse" : "Pop")
+        refresh()
+    }
+
+    private func polish(_ raw: String, casual: Bool = false) async -> String {
         var system = """
         You clean up voice-dictated text. The user's raw speech-to-text transcript is inside <transcript> tags. Return the same text, as the user meant to type it.
 
@@ -416,6 +490,7 @@ final class AppModel {
         if let app = targetApp?.localizedName { system += "\nContext: the text will be typed into \"\(app)\". Keep the user's own wording regardless." }
         if !Prefs.vocabulary.isEmpty { system += "\nCorrect spellings of names and terms the user often says: \(Prefs.vocabulary)" }
         if !Prefs.customInstructions.isEmpty { system += "\nAdditional instructions: \(Prefs.customInstructions)" }
+        if casual { system += "\nThis is a casual text message: keep slang and casual words exactly as said (bruh, bro, dude, like, actually, lowkey, swear words). Only remove um/uh and apply self-corrections." }
 
         do {
             let messages: [Ollama.Message] = [
@@ -457,12 +532,19 @@ final class AppModel {
         let index = conversation.count - 1
         // Money questions (and follow-ups to them) stay on the local model unless cloud is explicitly allowed.
         // Homelab skills claim first: their detection is strict, while finance follow-ups accept any short dated question.
-        let skill = Skills.match(question)
-        let intent = skill == nil && Prefs.financeOn ? Finance.detect(question, previous: financeIntent) : nil
+        // "Open YouTube and search X", "open Slack": done on the spot, before any skill or model sees it.
+        // Finance needs a dashboard URL; without one a money-sounding question would just pin the chat to the local model.
+        let financeReady = Prefs.financeOn && !Finance.baseURL.isEmpty
+        // "show me my spending on amazon" is a finance question, not an Amazon search.
+        let action = financeReady && Finance.detect(question, previous: nil) != nil ? nil : Actions.match(question)
+        if action != nil { Skills.followUp = nil }
+        let skill = action ?? Skills.match(question)
+        let intent = skill == nil && financeReady ? Finance.detect(question, previous: financeIntent) : nil
         // Set synchronously, before any fetch, so even a cancelled finance turn keeps later turns local.
         // Homelab skills (photos, media, server stats) only when the question isn't about money.
-        let financeTurn = intent != nil || skill != nil || financeActive
-        if intent != nil || skill != nil { financeActive = true }
+        let privateSkill = skill != nil && action == nil
+        let financeTurn = intent != nil || privateSkill || financeActive
+        if intent != nil || privateSkill { financeActive = true }
         if let intent { financeIntent = intent }
         if skill != nil { financeIntent = nil } // "show me those" after a photos card must not reopen an old finance query
         let chain = financeTurn && !Prefs.financeCloud ? [AskProvider.local] : askChain()
@@ -780,6 +862,17 @@ final class AppModel {
         } else if !wantEscape && escapeRegistered {
             HotKeys.shared.unregister(id: HK.escape.rawValue)
             escapeRegistered = false
+        }
+        // ⌥S types ß everywhere else, so it's only taken while a dictation is recording.
+        let wantCasual = isRecording && mode == .dictate
+        if wantCasual && !casualRegistered {
+            HotKeys.shared.register(id: HK.casual.rawValue, keyCode: kVK_ANSI_S, modifiers: optionKey) { [weak self] pressed in
+                if pressed { self?.toggleCasual() }
+            }
+            casualRegistered = true
+        } else if !wantCasual && casualRegistered {
+            HotKeys.shared.unregister(id: HK.casual.rawValue)
+            casualRegistered = false
         }
     }
 
