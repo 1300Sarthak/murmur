@@ -171,12 +171,9 @@ enum Terminals {
             return runAppleScript(s) != nil
         }
         // Terminal runs .command files when opened; this needs no Automation permission.
-        do {
-            _ = try await NSWorkspace.shared.open([script], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
-                                                  configuration: NSWorkspace.OpenConfiguration())
-            return true
-        } catch {
-            return false
+        return await withCheckedContinuation { cont in
+            NSWorkspace.shared.open([script], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+                                    configuration: NSWorkspace.OpenConfiguration()) { _, error in cont.resume(returning: error == nil) }
         }
     }
 

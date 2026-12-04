@@ -1,4 +1,7 @@
 import AVFoundation
+import CoreAudio
+import CoreMedia
+import IOKit
 import CParakeet
 import Foundation
 
@@ -54,83 +57,134 @@ final class Parakeet {
     func warmUp() async { _ = await transcribe([Float](repeating: 0, count: 8000)) }
 }
 
-/// Captures the default input device and resamples to 16 kHz mono.
-final class Recorder {
-    private var engine: AVAudioEngine?
-    private var converter: AVAudioConverter?
-    private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+/// Captures the microphone as 16 kHz mono floats. Call from the main thread.
+/// AVCaptureSession, not AVAudioEngine: the engine's input format follows the output device, so with Bluetooth
+/// headphones it often started on a stale format and delivered nothing, then reconfigured and stopped.
+final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private var session: AVCaptureSession?
+    private var device: AVCaptureDevice?
+    private let queue = DispatchQueue(label: "murmur.recorder", qos: .userInitiated)
     private var samples: [Float] = []
     private let lock = NSLock()
+    private var observers: [NSObjectProtocol] = []
 
     /// Called on the audio thread with a 0...1 loudness value.
     var onLevel: ((Float) -> Void)?
     /// Called on the audio thread with each new block of 16 kHz mono samples.
     var onSamples: (([Float]) -> Void)?
-    /// Called when the audio route changes mid-recording and the engine stops.
+    /// Called on the main thread when the mic went away mid-recording and could not be reopened.
     var onInterrupted: (() -> Void)?
-    private var configObserver: NSObjectProtocol?
+    /// Times the mic was reopened during this recording (device unplugged, capture error).
+    private(set) var restarts = 0
+
+    /// The mic to record from: the system default, except Bluetooth headphones when the Mac has its own mic
+    /// (their mic forces the headset into low-quality call mode and is slow to start).
+    static func chooseMic() -> AVCaptureDevice? {
+        let fallback = AVCaptureDevice.default(for: .audio)
+        // With the lid shut the built-in mic is cut off in hardware and would record silence.
+        guard Prefs.preferBuiltInMic, let fallback, isBluetooth(fallback), !lidClosed else { return fallback }
+        let mics = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified).devices
+        return mics.first { $0.transportType == Int32(bitPattern: kAudioDeviceTransportTypeBuiltIn) } ?? fallback
+    }
+
+    static var lidClosed: Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Bool ?? false
+    }
+
+    static func isBluetooth(_ d: AVCaptureDevice) -> Bool {
+        [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(UInt32(bitPattern: d.transportType))
+    }
 
     func start() throws {
+        close()
         lock.withLock { samples.removeAll(keepingCapacity: true) }
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw MurmurError.message("No microphone available")
-        }
-        converter = AVAudioConverter(from: format, to: target)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.process(buffer)
-        }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            converter = nil
-            throw error
-        }
-        self.engine = engine
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in self?.onInterrupted?() }
+        restarts = 0
+        try open()
     }
 
     func stop() -> [Float] {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        configObserver = nil
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
-        converter = nil
+        close()
+        queue.sync {} // let any buffer already being processed land
         return lock.withLock { samples }
     }
 
-    private func process(_ buffer: AVAudioPCMBuffer) {
-        guard let converter, let channel = buffer.floatChannelData?[0] else { return }
-        let n = Int(buffer.frameLength)
-        if n > 0 {
-            var sum: Float = 0
-            for i in 0..<n { sum += channel[i] * channel[i] }
-            let db = 20 * log10(max(sqrt(sum / Float(n)), 1e-7))
-            onLevel?(min(max((db + 55) / 45, 0), 1))
-        }
+    var deviceName: String? { device?.localizedName }
 
-        let ratio = target.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-        var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true
-            status.pointee = .haveData
-            return buffer
+    private func open() throws {
+        guard let mic = Self.chooseMic() else { throw MurmurError.message("No microphone available") }
+        let session = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: mic)
+        let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        output.setSampleBufferDelegate(self, queue: queue)
+        guard session.canAddInput(input), session.canAddOutput(output) else {
+            throw MurmurError.message("Could not open \(mic.localizedName)")
         }
-        guard error == nil, let data = out.floatChannelData?[0] else { return }
-        let chunk = UnsafeBufferPointer(start: data, count: Int(out.frameLength))
+        session.addInput(input)
+        session.addOutput(output)
+        self.session = session
+        device = mic
+        let nc = NotificationCenter.default
+        observers = [
+            nc.addObserver(forName: .AVCaptureDeviceWasDisconnected, object: mic, queue: .main) { [weak self, weak session] _ in
+                self?.reopen(ifStill: session)
+            },
+            nc.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: .main) { [weak self, weak session] _ in
+                self?.reopen(ifStill: session)
+            },
+        ]
+        session.startRunning()
+        guard session.isRunning else { close(); throw MurmurError.message("Could not start \(mic.localizedName)") }
+    }
+
+    private func close() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        session?.stopRunning()
+        session = nil
+        device = nil
+    }
+
+    /// The mic went away mid-recording: switch to whatever is available now and keep the samples so far.
+    /// Gives up after a few tries so a flapping device can't loop forever.
+    private func reopen(ifStill old: AVCaptureSession?) {
+        guard let old, session === old else { return } // stale: already stopped or reopened
+        close()
+        restarts += 1
+        do {
+            guard restarts <= 3 else { throw MurmurError.message("Microphone keeps disconnecting") }
+            try open()
+        } catch {
+            NSLog("Murmur: could not reopen microphone: \(error.localizedDescription)")
+            onInterrupted?()
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        var list = AudioBufferList()
+        var block: CMBlockBuffer?
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            buffer, bufferListSizeNeededOut: nil, bufferListOut: &list, bufferListSize: MemoryLayout<AudioBufferList>.size,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: &block) == noErr,
+            let data = list.mBuffers.mData else { return }
+        let chunk = withExtendedLifetime(block) {
+            Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self),
+                                      count: Int(list.mBuffers.mDataByteSize) / MemoryLayout<Float>.size))
+        }
+        guard !chunk.isEmpty else { return }
+        var sum: Float = 0
+        for x in chunk { sum += x * x }
+        let db = 20 * log10(max(sqrt(sum / Float(chunk.count)), 1e-7))
+        onLevel?(min(max((db + 55) / 45, 0), 1))
         lock.withLock { samples.append(contentsOf: chunk) }
-        onSamples?(Array(chunk))
+        onSamples?(chunk)
     }
 }
 

@@ -168,6 +168,7 @@ enum Prefs {
             "customInstructions": "",
             "vocabulary": "",
             "autoStop": true,
+            "preferBuiltInMic": true,
             "speechModel": "ggml-parakeet-tdt-0.6b-v2-q8_0.bin",
             "agentAccount": "",
             "askProvider": "auto",
@@ -193,6 +194,8 @@ enum Prefs {
     static var llmModel: String { d.string(forKey: "llmModel") ?? "qwen3:4b-instruct" }
     static var customInstructions: String { d.string(forKey: "customInstructions") ?? "" }
     static var autoStop: Bool { d.bool(forKey: "autoStop") }
+    /// With Bluetooth headphones as the default input, record from the Mac's own mic instead.
+    static var preferBuiltInMic: Bool { d.bool(forKey: "preferBuiltInMic") }
     static var autoStopSeconds: Double { max(0.5, d.double(forKey: "autoStopSeconds")) }
     static var agentAccount: String { d.string(forKey: "agentAccount") ?? "" }
     /// Homelab hostname (e.g. a Tailscale MagicDNS name) for photo, media and server-stat questions; empty = off.

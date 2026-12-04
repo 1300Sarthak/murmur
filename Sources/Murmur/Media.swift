@@ -196,7 +196,6 @@ enum Media {
             let json = try await call("GET", "/request", ["take": "10", "sort": "added"]) as? [String: Any]
             let rows = Array(((json?["results"] as? [[String: Any]]) ?? []).prefix(10))
             if rows.isEmpty { return .note("You haven't requested anything in Seerr yet.") }
-            let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             let list: [Recent] = await withTaskGroup(of: (Int, Recent).self) { g in
                 for (n, r) in rows.enumerated() {
                     g.addTask {
@@ -210,6 +209,7 @@ enum Media {
                             title = y.isEmpty ? t : "\(t) (\(y))"
                         }
                         let st = statusText(request: (r["status"] as? Int) ?? 2, media: (m?["status"] as? Int) ?? 1)
+                        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                         return (n, Recent(title: title, status: st, when: (r["createdAt"] as? String).flatMap { iso.date(from: $0) }))
                     }
                 }

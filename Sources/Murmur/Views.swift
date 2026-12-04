@@ -604,6 +604,7 @@ struct RecentRow: View {
     @AppStorage("vocabulary") private var vocabulary = ""
     @AppStorage("customInstructions") private var customInstructions = ""
     @AppStorage("autoStop") private var autoStop = true
+    @AppStorage("preferBuiltInMic") private var preferBuiltInMic = true
     @AppStorage("speechModel") private var speechModel = "ggml-parakeet-tdt-0.6b-v2-q8_0.bin"
     @AppStorage("agentAccount") private var agentAccount = ""
     @AppStorage("agentCwd") private var agentCwd = "~/projects"
@@ -643,6 +644,8 @@ struct RecentRow: View {
                         }
                     }
                 }
+                Toggle("Use the Mac's mic when Bluetooth headphones are connected", isOn: $preferBuiltInMic)
+                    .help("Bluetooth headphone mics drop into low-quality call mode and are slow to start.")
                 TextField("Vocabulary", text: $vocabulary, prompt: Text("Names and terms, e.g. Kubernetes, Supabase, your name"))
                 TextField("Style instructions", text: $customInstructions, prompt: Text("e.g. Prefer lowercase in Slack"), axis: .vertical)
                     .lineLimit(2...4)

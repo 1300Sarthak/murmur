@@ -71,8 +71,8 @@ final class AppModel {
             DispatchQueue.main.async { self?.push(level: level) }
         }
         recorder.onInterrupted = { [weak self] in
-            // Audio route changed (e.g. AirPods connected): keep what we have instead of hanging.
-            DispatchQueue.main.async { if self?.isRecording == true { self?.stopRecording() } }
+            // The mic went away and couldn't be reopened: keep what we have instead of hanging.
+            if self?.isRecording == true { self?.stopRecording() }
         }
 
         if CommandLine.arguments.contains("--demo") { return runDemo() }
@@ -109,6 +109,19 @@ final class AppModel {
             Task {
                 for raw in raws { print("IN:  \(raw)\nOUT: \(Casual.texting(await polish(raw, casual: true)))") }
                 exit(failed == 0 ? 0 : 1)
+            }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--mictest") {
+            // Records through the real Recorder for N seconds (default 3) and reports what reached the model.
+            let secs = Double(CommandLine.arguments[safe: i + 1] ?? "") ?? 3
+            print("MICTEST default=\(AVCaptureDevice.default(for: .audio)?.localizedName ?? "none") preferBuiltIn=\(Prefs.preferBuiltInMic)")
+            do { try recorder.start() } catch { print("MICTEST start failed: \(error.localizedDescription)"); exit(1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + secs) { [self] in
+                let name = recorder.deviceName ?? "none"
+                let n = recorder.stop().count
+                print(String(format: "MICTEST mic=%@ recorded=%.2fs of %.2fs reopened=%d", name, Double(n) / 16_000, secs, recorder.restarts))
+                exit(Double(n) / 16_000 > secs * 0.8 ? 0 : 1)
             }
             return
         }

@@ -91,7 +91,7 @@ enum Weather {
 
     private static func geocode(_ place: String) async -> Geo? {
         let key = "geo:" + place.lowercased()
-        if let c = UserDefaults.standard.array(forKey: key) as? [Any], c.count == 3,
+        if let c = UserDefaults.standard.array(forKey: key), c.count == 3,
            let name = c[0] as? String, let lat = c[1] as? Double, let lon = c[2] as? Double {
             return Geo(name: name, lat: lat, lon: lon)
         }

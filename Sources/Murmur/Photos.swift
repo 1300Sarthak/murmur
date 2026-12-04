@@ -226,6 +226,9 @@ enum Photos {
         return NSImage(data: data)
     }
 
+    /// Carries a freshly decoded thumbnail out of a task group; nothing mutates it after creation.
+    private struct ImageBox: @unchecked Sendable { let image: NSImage? }
+
     private static func isoUTC(_ d: Date) -> String {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; f.timeZone = TimeZone(identifier: "UTC")
         return f.string(from: d)
@@ -305,10 +308,10 @@ enum Photos {
             let o = (try await call("POST", "/api/search/metadata", body) as? [String: Any])?["assets"] as? [String: Any]
             items = (o?["items"] as? [[String: Any]] ?? []).prefix(8).compactMap { $0["id"] as? String }
         }
-        let images: [NSImage?] = await withTaskGroup(of: (Int, NSImage?).self) { g in
-            for (i, id) in items.enumerated() { g.addTask { (i, await thumb("/api/assets/\(id)/thumbnail?size=thumbnail")) } }
+        let images: [NSImage?] = await withTaskGroup(of: (Int, ImageBox).self) { g in
+            for (i, id) in items.enumerated() { g.addTask { (i, ImageBox(image: await thumb("/api/assets/\(id)/thumbnail?size=thumbnail"))) } }
             var out = [NSImage?](repeating: nil, count: items.count)
-            for await (i, img) in g { out[i] = img }
+            for await (i, box) in g { out[i] = box.image }
             return out
         }
         // Immich web: /search?query=<JSON of a MetadataSearchDto> (web/src/lib/route.ts, Route.search).
