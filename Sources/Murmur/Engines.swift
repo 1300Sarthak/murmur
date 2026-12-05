@@ -67,6 +67,10 @@ final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private var samples: [Float] = []
     private let lock = NSLock()
     private var observers: [NSObjectProtocol] = []
+    /// Capture delivers ~10 ms blocks; level and VAD callbacks get ~21 ms batches so the main thread isn't
+    /// re-rendering the waveform 100 times a second. Touched only on `queue`.
+    private var pending: [Float] = []
+    private static let batch = 336
 
     /// Called on the audio thread with a 0...1 loudness value.
     var onLevel: ((Float) -> Void)?
@@ -100,6 +104,7 @@ final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
 
     func start() throws {
         close()
+        queue.sync { pending.removeAll(keepingCapacity: true) }
         lock.withLock { samples.removeAll(keepingCapacity: true) }
         restarts = 0
         try open()
@@ -179,12 +184,15 @@ final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
                                       count: Int(list.mBuffers.mDataByteSize) / MemoryLayout<Float>.size))
         }
         guard !chunk.isEmpty else { return }
-        var sum: Float = 0
-        for x in chunk { sum += x * x }
-        let db = 20 * log10(max(sqrt(sum / Float(chunk.count)), 1e-7))
-        onLevel?(min(max((db + 55) / 45, 0), 1))
         lock.withLock { samples.append(contentsOf: chunk) }
-        onSamples?(chunk)
+        pending.append(contentsOf: chunk)
+        guard pending.count >= Self.batch else { return }
+        var sum: Float = 0
+        for x in pending { sum += x * x }
+        let db = 20 * log10(max(sqrt(sum / Float(pending.count)), 1e-7))
+        onLevel?(min(max((db + 55) / 45, 0), 1))
+        onSamples?(pending)
+        pending.removeAll(keepingCapacity: true)
     }
 }
 

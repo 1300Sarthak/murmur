@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Carbon.HIToolbox
 import Observation
+import os
 
 @MainActor
 @Observable
@@ -116,11 +117,15 @@ final class AppModel {
             // Records through the real Recorder for N seconds (default 3) and reports what reached the model.
             let secs = Double(CommandLine.arguments[safe: i + 1] ?? "") ?? 3
             print("MICTEST default=\(AVCaptureDevice.default(for: .audio)?.localizedName ?? "none") preferBuiltIn=\(Prefs.preferBuiltInMic)")
+            let levelCalls = OSAllocatedUnfairLock(initialState: 0)
+            recorder.onLevel = { _ in levelCalls.withLock { $0 += 1 } }
+            let t0 = Date()
             do { try recorder.start() } catch { print("MICTEST start failed: \(error.localizedDescription)"); exit(1) }
             DispatchQueue.main.asyncAfter(deadline: .now() + secs) { [self] in
                 let name = recorder.deviceName ?? "none"
                 let n = recorder.stop().count
-                print(String(format: "MICTEST mic=%@ recorded=%.2fs of %.2fs reopened=%d", name, Double(n) / 16_000, secs, recorder.restarts))
+                print(String(format: "MICTEST mic=%@ recorded=%.2fs of %.2fs reopened=%d levels/s=%.0f", name, Double(n) / 16_000, secs,
+                             recorder.restarts, Double(levelCalls.withLock { $0 }) / Date().timeIntervalSince(t0)))
                 exit(Double(n) / 16_000 > secs * 0.8 ? 0 : 1)
             }
             return
